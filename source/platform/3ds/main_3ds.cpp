@@ -167,7 +167,7 @@ int main(int argc, char** argv) {
     desc.get_game_thread_name = get_game_thread_name;
     desc.rom_room_mb = 12;
 
-    desc.render.game_name = "Super Robot Taisen 64 v0.8";
+    desc.render.game_name = "Super Robot Taisen 64 v1.0";
     desc.panel_color = 0x3A1420;
     desc.panel_hint = "L: Z   R: R   X Y ZL ZR: C buttons";
     desc.on_vi_speed = srw64_on_vi_speed;       // the panel's Speed button
