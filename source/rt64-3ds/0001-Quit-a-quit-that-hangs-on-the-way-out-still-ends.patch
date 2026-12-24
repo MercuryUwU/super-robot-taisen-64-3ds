@@ -1,0 +1,38 @@
+From b9fb0e0d5c0591a91fa7dabdb60a982a5fdbc710 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 02:15:50 +0000
+Subject: [PATCH] Quit: a quit that hangs on the way out still ends
+
+The 3 s fallback found the main thread already in finish_exit and waited
+for good: on a New 3DS with the DSP stopped, quitting never finished. It
+now closes the system's services and ends the process 2 s later.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01VsDqmnqgURCscw41Mcwdtt
+---
+ src/platform/recomp3ds_run.cpp | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/platform/recomp3ds_run.cpp b/src/platform/recomp3ds_run.cpp
+index 409ac38..182d9d0 100644
+--- a/src/platform/recomp3ds_run.cpp
++++ b/src/platform/recomp3ds_run.cpp
+@@ -360,7 +360,14 @@ void set_rosalina_menu_shut(bool shut) {
+ [[noreturn]] void finish_exit() {
+     static volatile u32 once = 0;
+     if (__atomic_exchange_n(&once, 1u, __ATOMIC_SEQ_CST) != 0) {
+-        for (;;) svcSleepThread(1000000000ll);    // the other path is already leaving
++        // The other path is already leaving. Should it hang there (seen on a
++        // New 3DS on 24 Dec, when the DSP had stopped: the quit never
++        // finished and the console had to be forced off), the process
++        // leaves from here 2 s later, with only the system's services closed.
++        svcSleepThread(2000000000ll);
++        __appExit();
++        if (__system_retAddr) __system_retAddr();
++        svcExitProcess();
+     }
+     park_main_thread();
+     set_rosalina_menu_shut(false);
+-- 
+2.43.0
+

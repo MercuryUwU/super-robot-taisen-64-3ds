@@ -1,0 +1,68 @@
+diff --git a/tools/recomp/toolchain/generate_cpu.py b/tools/recomp/toolchain/generate_cpu.py
+index b412e78..91615b5 100644
+--- a/tools/recomp/toolchain/generate_cpu.py
++++ b/tools/recomp/toolchain/generate_cpu.py
+@@ -15,6 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # tools/, home of
+ from recomp.toolchain.analyze_layout import ROOT, analyze
+ 
+ 
++# SRW64_VANILLA=1 (the 3DS port): the original game, no native hooks, widescreen or fixes.
++import os
++VANILLA = os.environ.get("SRW64_VANILLA") == "1"
++
+ NATIVE_HOOKS = {
+     # Battle-animation main loop (overlay load_00121560). Wrapped read-only so a
+     # probe can record the 25-state machine at D_80250000 before any skip or
+@@ -682,7 +686,7 @@ MOVIE_ENTRIES = {0x802176A8, 0x8021779C}
+ 
+ 
+ def write_movie_sandbox(sources: list[str], destination: Path) -> int:
+-    pattern = re.compile(r"^RECOMP_FUNC void load_000AB160_func_([0-9A-F]{8})\(uint8_t\* rdram, recomp_context\* ctx\) \{\n"
++    pattern = re.compile(r"^RECOMP_FUNC void load_000AB160_func_([0-9A-F]{8})\(uint8_t\* (?:RECOMP_RESTRICT )?rdram, recomp_context\* (?:RECOMP_RESTRICT )?ctx\) \{\n"
+                          r"(.*?)^;?\}\n", re.MULTILINE | re.DOTALL)
+     bodies: dict[int, str] = {}
+     for source in sources:
+@@ -858,13 +862,20 @@ def main() -> int:
+                 continue
+             source = path.read_text()
+             adapted, count = bind_overlay_calls(source)
+-            adapted = bind_native_hooks(adapted)
+-            adapted = bind_map_width(adapted, map_width_found)
+-            adapted = bind_render_nodes(adapted)
++            if not VANILLA:
++                adapted = bind_native_hooks(adapted)
++                adapted = bind_map_width(adapted, map_width_found)
++                adapted = bind_render_nodes(adapted)
++                adapted = adapted.replace("RECOMP_FUNC void resident_func_8008C510(",
++                                          "RECOMP_FUNC void srw64_original_text_descriptor(")
++            # The overlay loader's ROM read: the host wraps it to register overlays.
+             adapted = adapted.replace("RECOMP_FUNC void resident_func_8007F704(",
+                                       "RECOMP_FUNC void srw64_original_rom_read(")
+-            adapted = adapted.replace("RECOMP_FUNC void resident_func_8008C510(",
+-                                      "RECOMP_FUNC void srw64_original_text_descriptor(")
++            # The 3DS English add-on (platform/3ds/english) wraps the text drawers.
++            if VANILLA and os.environ.get("SRW64_3DS_ENGLISH", "1") == "1":
++                for addr, name in (("8008DC40", "srw64_original_text_back"), ("8008EB5C", "srw64_original_text_front"),
++                                   ("8008CF14", "srw64_original_label_load")):
++                    adapted = adapted.replace(f"RECOMP_FUNC void resident_func_{addr}(", f"RECOMP_FUNC void {name}(")
+             called.update(re.findall(r"^\s+(\w+)\(rdram, ctx\);", adapted, re.MULTILINE))
+             path.write_text(adapted)
+             adapted_sources.append(adapted)
+@@ -872,10 +883,13 @@ def main() -> int:
+                                     "raw_sha256": hashlib.sha256(source.encode()).hexdigest(),
+                                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+         movie = work / "generated/funcs_movie.c"
+-        movie_functions = write_movie_sandbox(adapted_sources, movie)
+-        generated_files.append({"path": str(movie.relative_to(work)), "functions": movie_functions,
+-                                "sha256": hashlib.sha256(movie.read_bytes()).hexdigest(), "role": "library-map-movie-sandbox"})
+-        if set(map_width_found) != set(MAP_WIDTH_CONSTANTS):
++        if VANILLA:
++            movie.unlink(missing_ok=True)
++        else:
++            movie_functions = write_movie_sandbox(adapted_sources, movie)
++            generated_files.append({"path": str(movie.relative_to(work)), "functions": movie_functions,
++                                    "sha256": hashlib.sha256(movie.read_bytes()).hexdigest(), "role": "library-map-movie-sandbox"})
++        if not VANILLA and set(map_width_found) != set(MAP_WIDTH_CONSTANTS):
+             raise RuntimeError(f"map width constants not found: {sorted(set(MAP_WIDTH_CONSTANTS) - set(map_width_found))}")
+         # Upstream deliberately omits some internal OS/Pak routines. Retained
+         # SDK callers may still refer to them. Make the diagnostic executable

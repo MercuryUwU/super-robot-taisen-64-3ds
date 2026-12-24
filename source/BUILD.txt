@@ -1,0 +1,55 @@
+Super Robot Taisen 64 3DS v0.1 build (Linux)
+1. git clone https://github.com/dyzz/srw64-recomp ; put the JP Rev 0 ROM at rom.z64 (sha256 ee5f4a21...).
+2. apply generate_cpu-vanilla.diff (SRW64_VANILLA=1: original game only, no native hooks/widescreen/fixes;
+   keeps the 8007F704 overlay-loader rename; accepts RECOMP_RESTRICT signatures).
+3. python3 tools/recomp/toolchain/bootstrap.py ; then replace build/recomp/tool-build/N64Recomp with the
+   rt64-3ds-patched N64Recomp (lib/N64ModernRuntime/N64Recomp after nmr-patches/apply.sh).
+4. PYTHONPATH=src:tools build/recomp/venv/bin/python tools/recomp/toolchain/scan_functions.py
+   SRW64_VANILLA=1 PYTHONPATH=src:tools build/recomp/venv/bin/python tools/recomp/toolchain/generate_cpu.py
+   (cd config/recomp && ../../build/recomp/tool-build/RSPRecomp audio-probe.toml)
+5. lib/rt64-3ds and lib/N64ModernRuntime exactly as the 1080 port (github.com/MercuryUwU/1080-snowboarding-3ds, source folder).
+6. cmake -S platform/3ds -B build-3ds (same flags as 1080) ; cmake --build build-3ds --target SRW64_3DS_cia
+Audio: AudioHle::Aspmain, bit-exact vs the recompiled microcode on BC's synthetic tasks (gen/gen2/gen3, seeds 1-3,
+ROM data at 0x59EC0, text 0xE20): 0 differences, 0 inexact. The Blast Corps variant does NOT match.
+Not tested in an emulator (blocked in the build session).
+
+v0.3 (2026-12-22)
+- rt64-3ds patches 0003, 0004 and 0005 (0005: sample_presented_frame. The game lays its last frame back over each
+  new one at 78% alpha, read from the other framebuffer in RDRAM. That image is never drawn on the 3DS, so it was
+  black and the whole screen sat at ~22% brightness. Those rectangles are now dropped).
+- English add-on: platform/3ds/english (english.bin is made by tools/build_english.py). generate_cpu-vanilla-english.diff
+  replaces generate_cpu-vanilla.diff (adds the three text-function renames, SRW64_3DS_ENGLISH=1 by default).
+- Tested in Azahar (New 3DS mode, 2026-12-22): prologue text and Story Selection screen at full brightness,
+  English menus, 30 fps, "SRW64_ENGLISH ready: 50975 ids".
+
+v0.4 (2026-12-23)
+- rt64-3ds 0006 (letterbox_crop, from v0.4-fight-view/): battle scenes with the game's black bars are cropped to the
+  N64's frame (rows 10-230 fill the height, nothing past 320 columns). main_3ds.cpp: letterbox_crop {16,224,10,230}.
+- Built with devkitARM. No new warnings. Not run in an emulator or on hardware.
+
+v0.5 (2026-12-23)
+- rt64-3ds 0007 (Speed button, GameDesc::on_vi_speed, log-prev.txt), nmr/nmr-osAiSetNextBuffer-skip-oversized.patch
+  (applied with patch -p1: this tree's lib/N64ModernRuntime has no git), platform/3ds/speed_3ds.cpp and the v0.5
+  CMakeLists.txt/main_3ds.cpp (v0.5-speed/platform-v0.5.diff).
+- resident_func_8007E28C: next length = target(800D4624) - osAiGetLength/4 + 0xF0, &0xFFF0, +0x10, stored as a signed
+  halfword; the minimum check (800D461C) compares unsigned, so a negative length is never raised to the minimum.
+  osAiSetNextBuffer gets the previous frame's buffer (length*4 bytes), so a negative one is >= 0x40000 and skipped.
+  The buffer rotation (800D4618 ^= 1) only follows whether alAudioFrame made a task, not the AI call: skipping is safe.
+- Built with devkitARM: no errors, no new warnings. Not run in an emulator or on hardware.
+
+v0.6 (2026-12-23): Beetle-style bottom screen only. rt64-3ds 0008 (touch-panel 0009, Beetle menu) on top of 0007.
+main_3ds.cpp: panel_hint, version v0.6. Compiled with devkitARM, no new warnings. Not run.
+
+v0.7 (2026-12-23): Speed button up to 4x.
+- rt64-3ds 0009 (max_speed, set_hurry/pass_over), nmr/nmr-extra-retraces.patch (patch -p1; hunks applied at -7 lines),
+  platform/3ds/speed_3ds.cpp, main_3ds.cpp (max_speed 4), CMakeLists v0.7.
+- Generated code: resident_func_80080A14 renamed srw64_original_retrace (generate_cpu.py's English rename table now has
+  ("80080A14", "srw64_original_retrace"); in this build done with sed on funcs_3.c). resident_func_80080838 still
+  calls resident_func_80080A14, which speed_3ds.cpp defines.
+- Compiled with devkitARM: no errors. The only new warnings are in mesgqueue.cpp and recomp.cpp, recompiled because
+  ultramodern.hpp changed; that code is older than this patch. Not run in an emulator or on hardware.
+
+v0.8 (2026-12-24): rt64-3ds Audio-a-stream-the-DSP-stopped-playing-is-reset.patch (watchdog: queued buffers with the channel
+stopped for 500 ms -> channel reset, buffers dropped) and Quit-a-quit-that-hangs-on-the-way-out-still-ends.patch (the 3 s
+fallback ends the process 2 s later if finish_exit hangs). Cause on hardware: the DSP stream stopped at start-up (1080 after a
+93 s sleep); opendspExit then hung the quit. Compiled with devkitARM, no new warnings.

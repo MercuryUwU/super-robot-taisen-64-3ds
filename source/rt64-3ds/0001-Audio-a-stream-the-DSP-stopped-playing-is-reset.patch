@@ -1,0 +1,139 @@
+From c6bedfcaf43cb46096f47643bae76f48eb2c2582 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 02:14:40 +0000
+Subject: [PATCH] Audio: a stream the DSP stopped playing is reset
+
+Every buffer queued, the channel not playing, nothing played from then on:
+seen on a New 3DS in 1080 (the console slept as the game started) and SRW64
+(no sound for the rest of the run). After 500 ms of that, outside the HOME
+prompt, the channel is reset and its buffers dropped.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01VsDqmnqgURCscw41Mcwdtt
+---
+ src/platform/audio_ndsp.cpp | 68 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 65 insertions(+), 3 deletions(-)
+
+diff --git a/src/platform/audio_ndsp.cpp b/src/platform/audio_ndsp.cpp
+index e358664..ce2f74f 100644
+--- a/src/platform/audio_ndsp.cpp
++++ b/src/platform/audio_ndsp.cpp
+@@ -40,6 +40,58 @@ volatile uint32_t g_low_water = 0xFFFFFFFFu;
+ // logged, so a log shows whether the rates held across it.
+ u16 g_last_seq = 0;
+ 
++// A stream the DSP stopped playing: every buffer queued, the channel not
++// playing, and nothing played from then on. Seen on a New 3DS on 24 Dec, in
++// 1080 (the console slept for 93 s while the game started) and in Super
++// Robot Taisen 64 (a save state loaded as the game started): no sound for
++// the rest of the run, and SRW64, which sizes its buffers from what is still
++// queued, stopped making sound at all. Watched from audio_queue_samples and
++// audio_frames_queued (the game's osAiGetLength): queued buffers with the
++// channel stopped for kStuckMs, outside the HOME prompt, and the channel is
++// reset and its buffers dropped. The game sees an empty queue and carries on.
++constexpr u64 kStuckMs = 500;
++LightLock g_lock;                       // the ring, between the audio task's thread and a reset
++u64 g_stuck_since = 0;                  // the tick the channel was first seen stopped with buffers queued
++int g_resets = 0;
++
++void channel_setup() {
++    ndspChnSetInterp(kChannel, NDSP_INTERP_LINEAR);
++    ndspChnSetRate(kChannel, (float)g_rate);
++    ndspChnSetFormat(kChannel, NDSP_FORMAT_STEREO_PCM16);
++}
++
++bool any_queued() {
++    for (int i = 0; i < kNumBufs; i++) {
++        if (g_bufs[i].status == NDSP_WBUF_QUEUED || g_bufs[i].status == NDSP_WBUF_PLAYING) return true;
++    }
++    return false;
++}
++
++// With g_lock held.
++void check_stuck() {
++    if (!g_ready || g_paused || !any_queued() || ndspChnIsPlaying(kChannel)) {
++        g_stuck_since = 0;
++        return;
++    }
++    const u64 now = svcGetSystemTick();
++    if (g_stuck_since == 0) { g_stuck_since = now; return; }
++    if (now - g_stuck_since < kStuckMs * (SYSCLOCK_ARM11 / 1000)) return;
++    g_stuck_since = 0;
++    g_resets++;
++    if (g_resets <= 8) {
++        fprintf(stderr, "recomp3ds: audio stream stopped with its buffers queued (channel %s): reset (%d)\n",
++                ndspChnIsPaused(kChannel) ? "paused" : "not paused", g_resets);
++    }
++    ndspChnWaveBufClear(kChannel);
++    ndspChnReset(kChannel);
++    ndspChnSetPaused(kChannel, false);
++    channel_setup();
++    float mix[12] = { 1.0f, 1.0f };
++    ndspChnSetMix(kChannel, mix);
++    for (int i = 0; i < kNumBufs; i++) g_bufs[i].status = NDSP_WBUF_DONE;
++    g_next = 0;
++}
++
+ // AUDIO_WAV.TXT beside the executable ("<start s> <length s>"): the game's
+ // output from <start> seconds of audio in, for <length> seconds, to
+ // audio.wav there (source material for the HOME Menu banner sound). Kept in
+@@ -142,6 +194,7 @@ bool recomp3ds::audio_init() {
+         memset(&g_bufs[i], 0, sizeof(g_bufs[i]));
+         g_bufs[i].status = NDSP_WBUF_DONE;
+     }
++    LightLock_Init(&g_lock);
+     g_silence = (int16_t*)linearAlloc(kMaxFramesPerBuf * 2 * sizeof(int16_t));
+     if (g_silence != nullptr) {
+         memset(g_silence, 0, kMaxFramesPerBuf * 2 * sizeof(int16_t));
+@@ -188,6 +241,8 @@ void recomp3ds::audio_queue_samples(int16_t* samples, size_t sample_count) {
+     if (!wav_checked) { wav_checked = true; wav_setup(); }
+     if (g_wav != nullptr) wav_record(samples, frames);
+     size_t done = 0;
++    LightLock_Lock(&g_lock);
++    check_stuck();
+     if (g_started) {
+         const size_t before = audio_frames_queued();
+         if (before < g_low_water) g_low_water = (uint32_t)before;
+@@ -202,9 +257,7 @@ void recomp3ds::audio_queue_samples(int16_t* samples, size_t sample_count) {
+         // The channel stopped for want of data: give it its rate, format
+         // and interpolation again before it restarts, so a restart never
+         // plays at the DSP's own rate (slow and flat after an underrun).
+-        ndspChnSetInterp(kChannel, NDSP_INTERP_LINEAR);
+-        ndspChnSetRate(kChannel, (float)g_rate);
+-        ndspChnSetFormat(kChannel, NDSP_FORMAT_STEREO_PCM16);
++        channel_setup();
+     }
+     g_started = true;
+     g_submitted = g_submitted + (uint32_t)frames;
+@@ -213,6 +266,7 @@ void recomp3ds::audio_queue_samples(int16_t* samples, size_t sample_count) {
+         if (wb->status != NDSP_WBUF_DONE && wb->status != NDSP_WBUF_FREE) {
+             // The ring is full: the game is ahead of the DSP. Drop the rest.
+             g_dropped = g_dropped + (uint32_t)(frames - done);
++            LightLock_Unlock(&g_lock);
+             return;
+         }
+         size_t n = frames - done;
+@@ -253,12 +307,20 @@ void recomp3ds::audio_queue_samples(int16_t* samples, size_t sample_count) {
+         g_next = (g_next + 1) % kNumBufs;
+         done += n;
+     }
++    LightLock_Unlock(&g_lock);
+ }
+ 
+ size_t recomp3ds::audio_frames_queued() {
+     if (!g_ready) {
+         return 0;
+     }
++    // A stopped stream is looked for here too: a game that stops queueing
++    // while the queue looks full (SRW64) would never call the other check.
++    // Not waited for: the audio task's thread has the ring, and checks it.
++    if (LightLock_TryLock(&g_lock) == 0) {
++        check_stuck();
++        LightLock_Unlock(&g_lock);
++    }
+     // Only what is left of the buffer being played counts: counting all of it
+     // made the game (which sizes each batch from this) produce ~5% less than
+     // the DSP plays, so the music ran slow and the DSP ran dry between
+-- 
+2.43.0
+

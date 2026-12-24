@@ -1,0 +1,40 @@
+From ea2590e6b8ea6ea5ad5cc517af856dbe7e76d735 Mon Sep 17 00:00:00 2001
+From: port <port@localhost>
+Date: Wed, 23 Dec 2026 15:13:04 +0000
+Subject: [PATCH] osAiSetNextBuffer: skip a buffer longer than the AI can take
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01VsDqmn5X8wuKwvC9Y7AfLF
+---
+ librecomp/src/ai.cpp | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/librecomp/src/ai.cpp b/librecomp/src/ai.cpp
+index 0195f2b..6be8b8a 100644
+--- a/librecomp/src/ai.cpp
++++ b/librecomp/src/ai.cpp
+@@ -16,7 +16,20 @@ extern "C" void osAiSetFrequency_recomp(uint8_t* rdram, recomp_context* ctx) {
+ }
+ 
+ extern "C" void osAiSetNextBuffer_recomp(uint8_t* rdram, recomp_context* ctx) {
+-    ultramodern::queue_audio_buffer(rdram, ctx->r4, ctx->r5);
++    // A game that sizes its next buffer by what osAiGetLength still holds can
++    // come out below zero after a stall (Super Robot Taisen 64, log of 22 Dec:
++    // 0xFFFFxxxx bytes). The AI's length register is 18 bits; taken as it
++    // came, it filled the whole queue with stray memory, the next size was
++    // below zero again, and the sound never recovered. Such a buffer is
++    // skipped: the queue drains and the game's sizes are right again.
++    const uint32_t bytes = (uint32_t)ctx->r5;
++    if (bytes >= 0x40000) {
++        static bool said = false;
++        if (!said) { said = true; fprintf(stderr, "osAiSetNextBuffer: a buffer of %08x bytes skipped\n", (unsigned)bytes); }
++        ctx->r2 = 0;
++        return;
++    }
++    ultramodern::queue_audio_buffer(rdram, ctx->r4, bytes);
+     ctx->r2 = 0;
+ }
+ 
+-- 
+2.43.0
+

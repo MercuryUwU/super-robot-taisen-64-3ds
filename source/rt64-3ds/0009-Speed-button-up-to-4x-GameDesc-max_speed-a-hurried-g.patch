@@ -1,0 +1,284 @@
+From 80f178879fe1b461df0290386828d2e8ae1f1424 Mon Sep 17 00:00:00 2001
+From: port <port@localhost>
+Date: Wed, 23 Dec 2026 21:22:44 +0000
+Subject: [PATCH] Speed button up to 4x (GameDesc::max_speed); a hurried game's
+ lists go undrawn past 30 a second (set_hurry)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01VsDqmn5X8wuKwvC9Y7AfLF
+---
+ src/platform/recomp3ds.h          | 14 +++++-----
+ src/platform/recomp3ds_internal.h |  4 +--
+ src/platform/recomp3ds_run.cpp    |  2 +-
+ src/platform/settings_menu.cpp    | 19 ++++++++-----
+ src/renderer/rt64_3ds.h           |  6 +++++
+ src/renderer/rt64_3ds_context.cpp | 45 +++++++++++++++++++++++++++++--
+ tools/panel_preview/preview.cpp   | 14 ++++++----
+ 7 files changed, 81 insertions(+), 23 deletions(-)
+
+diff --git a/src/platform/recomp3ds.h b/src/platform/recomp3ds.h
+index e4c6e7a..1f7344e 100644
+--- a/src/platform/recomp3ds.h
++++ b/src/platform/recomp3ds.h
+@@ -184,12 +184,14 @@ struct GameDesc {
+     // Optional: game-specific numbers appended to the once-a-second stats
+     // line (e.g. the game's own VI counter and frame pacing).
+     void (*append_stats)(const uint8_t* rdram, char* buf, size_t size) = nullptr;
+-    // Optional: a turn-based game's 2x speed. Called at every retrace, on the
+-    // VI thread, with whether the player has it on; the game's port makes the
+-    // game's logic run that fast (Super Robot Taisen 64 lowers its count of
+-    // retraces a frame). Set, the touch panel has a Speed button under the
+-    // slots and the settings a Game speed row ("game_speed").
+-    void (*on_vi_speed)(uint8_t* rdram, bool fast) = nullptr;
++    // Optional: a turn-based game's fast speeds. Called at every retrace, on
++    // the VI thread, with the speed the player chose (1 normal, up to
++    // max_speed); the game's port makes the game's logic run that fast while
++    // there is something to hurry, and tells the renderer
++    // (rt64_3ds::set_hurry). Set, the touch panel has a Speed button and the
++    // settings a Game speed row ("game_speed").
++    void (*on_vi_speed)(uint8_t* rdram, int speed) = nullptr;
++    int max_speed = 2;                      // 2 to 4
+     // Optional: the game's button map (null: the default in input_hid.cpp).
+     const ButtonMap* button_map = nullptr;
+     size_t button_map_count = 0;
+diff --git a/src/platform/recomp3ds_internal.h b/src/platform/recomp3ds_internal.h
+index 5236331..5107d81 100644
+--- a/src/platform/recomp3ds_internal.h
++++ b/src/platform/recomp3ds_internal.h
+@@ -227,8 +227,8 @@ namespace recomp3ds {
+     // console was cleared); the game thread reads what is held.
+     // over_hud: the game's HUD is on the touch screen (GameDesc::touch_area_hud).
+     void touch_pad_update(bool shown, bool over_hud, bool contact, int x, int y, bool redraw);
+-    // The Speed button (GameDesc::on_vi_speed): whether 2x is on.
+-    bool game_speed_2x();
++    // The Speed button (GameDesc::on_vi_speed): 1 normal, 2 to 4 times.
++    int game_speed();
+     void touch_pad_set_hud_area(int col, int row, int cols, int rows);
+     uint16_t touch_pad_held();
+     // The player's two touch buttons (the Controls page), N64 buttons each
+diff --git a/src/platform/recomp3ds_run.cpp b/src/platform/recomp3ds_run.cpp
+index b5cf651..a6ce5fc 100644
+--- a/src/platform/recomp3ds_run.cpp
++++ b/src/platform/recomp3ds_run.cpp
+@@ -1356,7 +1356,7 @@ int recomp3ds::run(const GameDesc& desc) {
+ 
+     ultramodern::events::callbacks_t events_callbacks{};
+     if (desc.on_vi_speed != nullptr) {
+-        events_callbacks.vi_callback = +[]() { if (g_rdram != nullptr) g_desc->on_vi_speed(g_rdram, recomp3ds::game_speed_2x()); };
++        events_callbacks.vi_callback = +[]() { if (g_rdram != nullptr) g_desc->on_vi_speed(g_rdram, recomp3ds::game_speed()); };
+     }
+     ultramodern::error_handling::callbacks_t error_callbacks{};
+     error_callbacks.message_box = message_box;
+diff --git a/src/platform/settings_menu.cpp b/src/platform/settings_menu.cpp
+index ba7cbfb..326fdce 100644
+--- a/src/platform/settings_menu.cpp
++++ b/src/platform/settings_menu.cpp
+@@ -361,7 +361,7 @@ void blank_rows(int from, int to) {
+ // (the game's name, the frame rate and the cores' load, the SELECT hint).
+ // Off leaves the touch buttons, the alerts and the menu itself.
+ int g_perf_monitor = 1;
+-const char* const kSpeedNames[] = { "Normal", "2x" };
++const char* const kSpeedNames[] = { "Normal", "2x", "3x", "4x" };
+ const char* const kPerfMonitorNames[] = { "Off", "On" };
+ const char* g_game_name = "";
+ void apply_perf_monitor(int v) {
+@@ -636,7 +636,8 @@ void reset_controls(void*, int) {
+ // slot, then Save state and Load state, which act on a press of left or
+ // right. The outcome shows on the page's note line.
+ int g_state_slot = 1;
+-int g_speed = 0;                        // GameDesc::on_vi_speed: 0 normal, 1 2x (the VI thread reads it)
++int g_speed = 0;                        // GameDesc::on_vi_speed: 0 normal, 1 2x, 2 3x, 3 4x (the VI thread reads it)
++int g_speed_top = 1;
+ bool g_speed_button = false;
+ int g_state_save_value = 0, g_state_load_value = 0;
+ const char* const kStateSlotNames[] = { "1", "2", "3" };
+@@ -1019,8 +1020,11 @@ void make_home(Page& p) {
+     static const char* const kFrames[] = { "Game", "30 fps", "Smooth" };
+     snprintf(s, sizeof(s), "Frames: %s", kFrames[rt64_3ds::settings().frame_cap]);
+     p.add(kR, 126, kW, 32, kBlue, s, ActFrames);
+-    // A turn-based game's 2x speed, or a light for each screen.
+-    if (g_speed_button) p.add(kL, 163, kW, 32, g_speed != 0 ? kRed : kAmber, g_speed != 0 ? "Speed: 2x" : "Speed: Normal", ActSpeed);
++    // A turn-based game's speed, or a light for each screen.
++    if (g_speed_button) {
++        snprintf(s, sizeof(s), "Speed: %s", kSpeedNames[g_speed]);
++        p.add(kL, 163, kW, 32, g_speed != 0 ? kRed : kAmber, s, ActSpeed);
++    }
+     else {
+         snprintf(s, sizeof(s), "Top light: %s", g_brightness[0] == 0 ? "Auto" : kBrightnessNames[g_brightness[0]]);
+         p.add(kL, 163, kW, 32, kAmber, s, ActLight, 1);
+@@ -1116,7 +1120,7 @@ void panel_act(int action, int arg) {
+             save();                     // no menu to close: written now
+             break;
+         case ActSpeed:
+-            g_speed = g_speed != 0 ? 0 : 1;
++            g_speed = g_speed >= g_speed_top ? 0 : g_speed + 1;
+             fprintf(stderr, "settings: game_speed=%d\n", g_speed);
+             save();
+             break;
+@@ -1401,7 +1405,8 @@ void recomp3ds::settings_menu_init(const char* base_path, const GameDesc& desc)
+     }
+     const int state_page = g_panel ? recomp3ds::PageCount : PageGame;
+     g_speed_button = desc.on_vi_speed != nullptr;
+-    if (g_speed_button) add_row({ "game_speed", "Game speed", 0, 1, &g_speed, kSpeedNames, false, nullptr, nullptr, PageGame, 1, nullptr });
++    g_speed_top = std::clamp(desc.max_speed, 2, 4) - 1;
++    if (g_speed_button) add_row({ "game_speed", "Game speed", 0, g_speed_top, &g_speed, kSpeedNames, false, nullptr, nullptr, PageGame, 1, nullptr });
+     add_row({ "state_slot", "State slot", 1, 3, &g_state_slot, kStateSlotNames, false, nullptr, nullptr, state_page, 1, nullptr });
+     add_row({ "state_save", "Save state", 0, 1, &g_state_save_value, kStateActNames, false, nullptr, nullptr, state_page, 1, nullptr,
+               true, state_act, (void*)1 });
+@@ -1505,7 +1510,7 @@ int recomp3ds::settings_cores() { return g_cores; }
+ bool recomp3ds::settings_debug_rows() { return g_debug_rows != 0; }
+ bool recomp3ds::settings_perf_monitor() { return g_perf_monitor != 0; }
+ bool recomp3ds::hud_on_bottom() { return g_hud_supported && g_hud_bottom != 0; }
+-bool recomp3ds::game_speed_2x() { return __atomic_load_n(&g_speed, __ATOMIC_RELAXED) != 0; }
++int recomp3ds::game_speed() { return __atomic_load_n(&g_speed, __ATOMIC_RELAXED) + 1; }
+ bool recomp3ds::settings_menu_open() { return g_open; }
+ int recomp3ds::settings_debug_capture() { return g_debug_capture; }
+ const recomp3ds::DebugSettings& recomp3ds::debug_settings() { return g_dbg; }
+diff --git a/src/renderer/rt64_3ds.h b/src/renderer/rt64_3ds.h
+index 5482d0c..e43cc82 100644
+--- a/src/renderer/rt64_3ds.h
++++ b/src/renderer/rt64_3ds.h
+@@ -607,6 +607,12 @@ FrameStats& mutable_stats();   // for the renderer implementations
+ // Debugging: sleep this long after every display list (emulating console
+ // timing in the emulator).
+ void set_debug_gfx_delay_ms(int ms);
++// The game's logic is being hurried (a turn-based game's fast speeds): 1 is
++// normal, 2 to 4 times. From 3 on, the lists that come less than a 30th of a
++// second after the one drawn last go undrawn (Interpreter::pass_over), so the
++// game is not held to the renderer's pace; at 2 only once the renderer has
++// proved unable to draw them all. Frame interpolation rests meanwhile.
++void set_hurry(int speed);
+ 
+ // The process is about to end: stop submitting GPU work.
+ void set_quitting();
+diff --git a/src/renderer/rt64_3ds_context.cpp b/src/renderer/rt64_3ds_context.cpp
+index 17df637..5b1ed59 100644
+--- a/src/renderer/rt64_3ds_context.cpp
++++ b/src/renderer/rt64_3ds_context.cpp
+@@ -61,6 +61,7 @@ LightLock g_readback_lock;
+ 
+ 
+ int g_debug_gfx_delay_ms = 0;
++std::atomic<int> g_hurry{ 1 };             // set_hurry
+ volatile bool g_quitting = false;
+ 
+ // While the HOME Menu (or sleep) has the GPU, libctru has released the GPU
+@@ -534,7 +535,8 @@ public:
+         // frame_cap 2): the interpreter records each list's transforms.
+         // The game's touch-screen spans, while the touch screen is the renderer's.
+         interp_.set_bottom_hud(g_bottom_on.load(std::memory_order_relaxed));
+-        const bool interp_mode = rt64_3ds::render_desc().frame_interpolation && rt64_3ds::settings().frame_cap == 2;
++        const bool interp_mode = rt64_3ds::render_desc().frame_interpolation && rt64_3ds::settings().frame_cap == 2 &&
++                                 g_hurry.load(std::memory_order_relaxed) <= 1;
+         if (interp_mode != interp_mode_) {
+             interp_.set_interpolation(interp_mode);
+             interp_mode_ = interp_mode;
+@@ -1100,7 +1102,43 @@ public:
+     uint32_t passed_count_ = 0, pass_refused_ = 0, last_passed_ = 0, last_refused_ = 0;
+     u64 acc_pass_ = 0;
+     float pass_ms_ = 0.0f;
++    // The hurried game (set_hurry): whether this list may go undrawn.
++    bool whole_shown_ = false;         // the list drawn last was a whole frame on the screen
++    u64 drawn_tick_ = 0;               // when it came
++    int hurry_passed_ = 0;             // the lists gone undrawn since
++    u64 hurry_tick_ = 0;               // 2x: the start of the 30 lists being timed
++    int hurry_lists_ = 0, hurry_slow_ = 0;
++    bool hurry_halve_ = false;         // 2x: too slow to draw them all (for the rest of the session)
++    bool hurry_pass(u64 now) {
++        const int speed = g_hurry.load(std::memory_order_relaxed);
++        if (speed != 2) hurry_lists_ = hurry_slow_ = 0;
++        else if (!hurry_halve_) {
++            // 60 lists a second are due: twice in a row 30 of them in more
++            // than 0.6 s is a renderer that can't keep up.
++            if (hurry_lists_++ == 0) hurry_tick_ = now;
++            else if (hurry_lists_ > 30) {
++                hurry_slow_ = now - hurry_tick_ > (u64)SYSCLOCK_ARM11 * 6 / 10 ? hurry_slow_ + 1 : 0;
++                hurry_lists_ = 1;
++                hurry_tick_ = now;
++                if (hurry_slow_ >= 2) {
++                    hurry_halve_ = true;
++                    fprintf(stderr, "rt64-3ds: 2x speed: under 50 lists a second, every other one goes undrawn from now on\n");
++                }
++            }
++        }
++        if (speed < 2 || (speed == 2 && !hurry_halve_) || !whole_shown_) return false;
++        // 30 pictures a second (4 ms of slack), fewer where one takes the
++        // renderer longer than that: the game's steps in between come first.
++        return now - drawn_tick_ < (u64)SYSCLOCK_ARM11 * 29 / 1000 || hurry_passed_ < speed - 1;
++    }
+     bool pass_over(const OSTask* task) {
++        if (hurry_pass(svcGetSystemTick())) {
++            pass_frame_.clear();
++            g_progress.phase = 1;
++            if (interp_.pass_over(task->t.data_ptr, pass_frame_)) { hurry_passed_++; return true; }
++            pass_refused_++;
++            return false;
++        }
+         const bool cap = rt64_3ds::settings().frame_cap == 1 && interp_.stats().refresh_rate > 30;
+         if (!cap || !pass_next_) return false;
+         pass_next_ = false;
+@@ -1152,6 +1190,8 @@ public:
+     enum class ReadOutcome { PassedOver, Drawn, NotDrawn };
+     ReadOutcome read_here(const OSTask* task) {
+         if (pass_over(task)) return ReadOutcome::PassedOver;
++        drawn_tick_ = svcGetSystemTick();
++        hurry_passed_ = 0;
+         frame_.clear();
+         vbo_idx_ ^= 1;
+         frame_.verts.set_storage((rt64_3ds::Vtx3ds*)vbo_[vbo_idx_], kVboVerts);
+@@ -1167,7 +1207,7 @@ public:
+                     (unsigned)task->t.data_ptr, (unsigned)task->t.data_size, (unsigned)task->t.ucode, (unsigned)task->t.output_buff, (unsigned)task->t.yield_data_ptr);
+         }
+         const bool present = interp_.run(task->t.data_ptr, frame_);
+-        pass_next_ = present && interp_.last_list_plain();
++        pass_next_ = whole_shown_ = present && interp_.last_list_plain();
+         // Everything the replay reads from RDRAM is read by now once the
+         // textures are decoded: let a game waiting on "parsed" (Banjo's
+         // game_draw, which blocks on it every frame) go on before anything
+@@ -5582,6 +5622,7 @@ void rt64_3ds::dump_progress() {
+ }
+ 
+ void rt64_3ds::set_debug_gfx_delay_ms(int ms) { g_debug_gfx_delay_ms = ms; }
++void rt64_3ds::set_hurry(int speed) { g_hurry.store(speed, std::memory_order_relaxed); }
+ void rt64_3ds::set_quitting() { g_quitting = true; }
+ void rt64_3ds::wait_idle_for_exit() {
+     g_quitting = true;
+diff --git a/tools/panel_preview/preview.cpp b/tools/panel_preview/preview.cpp
+index 850102a..be0ed57 100644
+--- a/tools/panel_preview/preview.cpp
++++ b/tools/panel_preview/preview.cpp
+@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
+     d.panel_color = l.color;
+     d.panel_hint = "L: Z   R: R   X Y ZL ZR: C buttons";
+     const bool speed = strcmp(l.id, "srw64") == 0;
+-    if (speed) d.on_vi_speed = [](uint8_t*, bool) {};
++    if (speed) { d.on_vi_speed = [](uint8_t*, int) {}; d.max_speed = 4; }
+     using namespace recomp3ds;
+     static const TouchButton kTouch[] = { { "A", N64_A, N64_A }, { "B", N64_B, N64_B }, { "START", N64_START, N64_START }, { "Z", N64_Z, N64_Z },
+         { "R", N64_R, N64_R, true }, { "C-Up", N64_CUP, N64_CUP, true }, { "C-Down", N64_CDOWN, N64_CDOWN, true }, { "C-Left", N64_CLEFT, N64_CLEFT, true } };
+@@ -123,14 +123,18 @@ int main(int argc, char** argv) {
+     frames(2);
+     shot(out + "/" + l.id + "-home.ppm");
+     if (speed) {                                                // the Speed button (GameDesc::on_vi_speed)
+-        CHECK(!game_speed_2x());
++        CHECK(game_speed() == 1);
+         tap(80, 178);
+-        CHECK(game_speed_2x());
+-        shot(out + "/srw64-2x.ppm");
++        CHECK(game_speed() == 2);
++        tap(80, 178);
++        CHECK(game_speed() == 3);
++        tap(80, 178);
++        CHECK(game_speed() == 4);
++        shot(out + "/srw64-4x.ppm");
+         tap(260, 106); tap(80, 66);                             // slot 3, Save, in their places above it
+         CHECK(g_ss_op == (int)ultramodern::savestate::Op::Save && g_ss_slot == 3);
+         tap(80, 178);
+-        CHECK(!game_speed_2x());
++        CHECK(game_speed() == 1);                               // round to normal
+         return g_failed != 0;
+     }
+     if (argc > 2 && atoi(argv[2]) != 0) return 0;
+-- 
+2.43.0
+

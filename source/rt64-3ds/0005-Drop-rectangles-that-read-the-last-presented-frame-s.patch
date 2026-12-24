@@ -1,0 +1,134 @@
+From fdd988fcfc17d8b90a113103fe58e0ee77380c93 Mon Sep 17 00:00:00 2001
+From: port <port@localhost>
+Date: Tue, 22 Dec 2026 22:10:08 +0000
+Subject: [PATCH] Drop rectangles that read the last presented frame
+ (sample_presented_frame; SRW64's trail darkened the screen)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01VsDqmnqgURCscw41Mcwdtt
+---
+ src/renderer/rt64_3ds.h           |  7 +++++++
+ src/renderer/rt64_3ds_context.cpp |  1 +
+ src/renderer/rt64_3ds_dl.cpp      | 27 +++++++++++++++++++++++++++
+ src/renderer/rt64_3ds_dl.h        |  2 ++
+ tools/dl_test/dl_test.cpp         |  1 +
+ 5 files changed, 38 insertions(+)
+
+diff --git a/src/renderer/rt64_3ds.h b/src/renderer/rt64_3ds.h
+index 841fdb2..49b6832 100644
+--- a/src/renderer/rt64_3ds.h
++++ b/src/renderer/rt64_3ds.h
+@@ -216,6 +216,13 @@ struct RenderDesc {
+     // 256x512 texture (about 1 MB of VRAM, allocated at start). Frames that
+     // don't pay nothing.
+     bool sample_drawn_frame = false;
++    // Rectangles textured from the last presented framebuffer (not the one
++    // being drawn) are dropped: Super Robot Taisen 64 lays its previous
++    // frame back over each new one at 78% alpha (a trail effect), and the
++    // RDRAM image it reads is never drawn here (black), which left the
++    // whole screen at a fifth of its brightness. Without the trail the
++    // screen is the frame itself (what the trail converges to).
++    bool sample_presented_frame = false;
+     AutoConvTuning autoconv{};
+ 
+     // ---- Parity with the desktop fork's renderer for games that ask for it
+diff --git a/src/renderer/rt64_3ds_context.cpp b/src/renderer/rt64_3ds_context.cpp
+index 6138f26..bc349fd 100644
+--- a/src/renderer/rt64_3ds_context.cpp
++++ b/src/renderer/rt64_3ds_context.cpp
+@@ -1542,6 +1542,7 @@ private:
+             interp_.set_gbi(desc.gbi);
+             interp_.set_render_to_texture(desc.render_to_texture);
+             interp_.set_sample_drawn_frame(desc.sample_drawn_frame);
++            interp_.set_sample_presented_frame(desc.sample_presented_frame);
+             interp_.set_primary_world_instance(desc.primary_world_instance);
+             interp_.set_unify_world_depth(desc.unify_world_depth);
+             interp_.set_fix_rect_lr(desc.fix_rect_lr);
+diff --git a/src/renderer/rt64_3ds_dl.cpp b/src/renderer/rt64_3ds_dl.cpp
+index ddd81d4..0e8717c 100644
+--- a/src/renderer/rt64_3ds_dl.cpp
++++ b/src/renderer/rt64_3ds_dl.cpp
+@@ -1355,6 +1355,9 @@ struct Interpreter::Impl {
+     // into GPU textures as render_to_texture would (a framebuffer always has
+     // the frame's width).
+     bool frame_copy = false;
++    bool presented_copy = false;   // RenderDesc::sample_presented_frame
++    int dbg_presented = 0;
++    bool presented_hit = false;    // describe_tile: the load reads the last presented frame
+     // RenderDesc::primary_world_instance: projection instances
+     // (DrawRecord::proj_inst). A triangle record starts a new one when the
+     // projection or the viewport differs from the instance's, or a rectangle
+@@ -1981,6 +1984,23 @@ struct Interpreter::Impl {
+         // screen-wide image; anything else at that address is ordinary
+         // texture data (the storage may be heap memory the game reuses later).
+         const int snap = d.frame ? -1 : snap_of_load(d.addr);
++        // RenderDesc::sample_presented_frame: a screen-wide 16-bit tile load
++        // out of a presented framebuffer other than the one being drawn
++        // reads the last presented frame, copied to a snapshot slot.
++        // RenderDesc::sample_presented_frame: a screen-wide 16-bit tile load
++        // out of a presented framebuffer other than the one being drawn
++        // reads the game's last frame (SRW64's trail: the last frame laid
++        // back over the new one at 78% alpha). The RDRAM copy is never
++        // drawn on the 3DS, so the rectangle is dropped (presented_hit).
++        if (presented_copy && snap < 0 && !d.frame && !best->block && tl.siz == 2 && best->pitch == (uint32_t)screen_w * 2) {
++            const uint32_t span = (uint32_t)(screen_w * screen_h * 2);
++            for (uint32_t fb : vi_fbs) {
++                if (fb == 0 || fb == cimg || d.addr < fb || d.addr >= fb + span) continue;
++                presented_hit = true;
++                if (dbg_presented++ == 0) fprintf(stderr, "rt64-3ds: draws reading the last frame (%06x, drawing %06x) are dropped (sample_presented_frame)\n", d.addr, cimg);
++                break;
++            }
++        }
+         d.snapshot = snap >= 0 && !best->block && best->pitch == (uint32_t)screen_w * 2 && tl.siz == 2;
+         d.snap_slot = d.snapshot ? (uint8_t)snap : 0;
+         if (!d.snapshot && dbg_snap_miss < 6) {
+@@ -2570,7 +2590,13 @@ struct Interpreter::Impl {
+         snapshot(r);
+         int rect_load = -1;
+         if (textured) {
++            presented_hit = false;
+             describe_tile(tile, r.tex[0]);
++            if (presented_hit) {
++                presented_hit = false;
++                out->draws.pop_back();
++                return;
++            }
+             rect_load = last_best;
+             // TEXEL1 is the next tile's in 2-cycle mode (cyc is the raw
+             // field: 0 1-cycle, 1 2-cycle, 2 copy, 3 fill). This compared
+@@ -4264,6 +4290,7 @@ void Interpreter::set_gbi(Gbi gbi) {
+ }
+ void Interpreter::set_render_to_texture(bool on) { impl_->rtt_enabled = on; }
+ void Interpreter::set_sample_drawn_frame(bool on) { impl_->frame_copy = on; }
++void Interpreter::set_sample_presented_frame(bool on) { impl_->presented_copy = on; }
+ void Interpreter::set_primary_world_instance(bool on) { impl_->inst_track = on; }
+ void Interpreter::set_unify_world_depth(bool on) { impl_->unify_depth = on; impl_->update_depth_terms(); }
+ void Interpreter::set_defer_triangles(bool on, bool vertices, void (*notify)(void*), void* notify_arg, const ReadRoom& room) {
+diff --git a/src/renderer/rt64_3ds_dl.h b/src/renderer/rt64_3ds_dl.h
+index a80b84a..0d83470 100644
+--- a/src/renderer/rt64_3ds_dl.h
++++ b/src/renderer/rt64_3ds_dl.h
+@@ -123,6 +123,8 @@ public:
+     // (TexDesc::frame, FrameRecord::frame_sample_last), and images of
+     // another width than the frame's are drawn into textures of their own.
+     void set_sample_drawn_frame(bool on);
++    // RenderDesc::sample_presented_frame.
++    void set_sample_presented_frame(bool on);
+     // RenderDesc::primary_world_instance: number the projection instances
+     // (DrawRecord::proj_inst) and keep the HUD camera's projection per
+     // instance (FrameRecord::inst_cams).
+diff --git a/tools/dl_test/dl_test.cpp b/tools/dl_test/dl_test.cpp
+index ed14311..30aa573 100644
+--- a/tools/dl_test/dl_test.cpp
++++ b/tools/dl_test/dl_test.cpp
+@@ -57,6 +57,7 @@ int main(int argc, char** argv) {
+     if (const char* e = getenv("DL_EYE_CULL")) interp.set_eye_cull((float)atof(e));
+     // RenderDesc::sample_drawn_frame (Goemon's menu box rims).
+     if (getenv("DL_FRAME_COPY")) interp.set_sample_drawn_frame(true);
++    if (const char* e = getenv("DL_PRESENTED")) { interp.set_sample_presented_frame(true); interp.note_presented_framebuffer((uint32_t)strtoul(e, nullptr, 16)); }
+     // RenderDesc::primary_world_instance (the dump then lists each record's projection instance).
+     if (getenv("DL_PROJ_INST")) interp.set_primary_world_instance(true);
+     // DL_UNIFY_DEPTH: RenderDesc::unify_world_depth, with Goemon's World ids
+-- 
+2.43.0
+

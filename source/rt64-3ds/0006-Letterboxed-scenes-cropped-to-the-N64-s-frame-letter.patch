@@ -1,0 +1,283 @@
+From 3ca62008fe0308c929c3a30dc2d67f4c2d34b117 Mon Sep 17 00:00:00 2001
+From: port <port@localhost>
+Date: Wed, 23 Dec 2026 02:07:16 +0000
+Subject: [PATCH] Letterboxed scenes cropped to the N64's frame
+ (letterbox_crop; SRW64's battles)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01VsDqmn5X8wuKwvC9Y7AfLF
+---
+ src/renderer/rt64_3ds.h           | 10 ++++++++++
+ src/renderer/rt64_3ds_context.cpp | 23 +++++++++++++++++------
+ src/renderer/rt64_3ds_dl.cpp      | 16 ++++++++++++++++
+ src/renderer/rt64_3ds_dl.h        |  2 ++
+ src/renderer/rt64_3ds_record.h    |  2 ++
+ src/renderer/rt64_3ds_types.h     | 19 ++++++++++++++++++-
+ tools/dl_test/dl_test.cpp         |  6 +++++-
+ tools/dl_test/refrender.cpp       |  3 ++-
+ 8 files changed, 72 insertions(+), 9 deletions(-)
+
+diff --git a/src/renderer/rt64_3ds.h b/src/renderer/rt64_3ds.h
+index 49b6832..5482d0c 100644
+--- a/src/renderer/rt64_3ds.h
++++ b/src/renderer/rt64_3ds.h
+@@ -223,6 +223,16 @@ struct RenderDesc {
+     // whole screen at a fifth of its brightness. Without the trail the
+     // screen is the frame itself (what the trail converges to).
+     bool sample_presented_frame = false;
++    // A letterboxed scene (black bars filled over the frame's top and bottom
++    // rows; Super Robot Taisen 64's battles) shown as the N64 did: a list
++    // that fills the frame's full width in black over rows 0..bar_top and
++    // over bar_bottom..the last row has its rows top..bottom fill the
++    // screen's height, and nothing past the frame's sides. The wide screen
++    // otherwise shows what such a scene keeps past them (a backdrop that
++    // stops, windows waiting off the frame). top/bottom may leave some of
++    // the bars, for a window laid over them. bar_top 0: off.
++    struct LetterboxCrop { int bar_top = 0, bar_bottom = 0, top = 0, bottom = 0; };
++    LetterboxCrop letterbox_crop{};
+     AutoConvTuning autoconv{};
+ 
+     // ---- Parity with the desktop fork's renderer for games that ask for it
+diff --git a/src/renderer/rt64_3ds_context.cpp b/src/renderer/rt64_3ds_context.cpp
+index bc349fd..17df637 100644
+--- a/src/renderer/rt64_3ds_context.cpp
++++ b/src/renderer/rt64_3ds_context.cpp
+@@ -1547,6 +1547,7 @@ private:
+             interp_.set_unify_world_depth(desc.unify_world_depth);
+             interp_.set_fix_rect_lr(desc.fix_rect_lr);
+             interp_.set_rect_exact_point(desc.rect_exact_point);
++            interp_.set_letterbox_bars(desc.letterbox_crop.bar_top, desc.letterbox_crop.bar_bottom);
+             interp_.set_narrow_cimg_offscreen(desc.narrow_cimg_offscreen);
+             interp_.set_scissor_edge_slack(desc.scissor_edge_slack);
+             interp_.set_merge_rect_slices(desc.merge_rect_slices);
+@@ -1557,7 +1558,7 @@ private:
+         // The game's frame sits centred on the 400 px wide screen, scaled to
+         // its height (DK64's 320x240: x -40..360). Everything arrives in N64
+         // screen pixels with y growing downward: bottom edge = h, top = 0.
+-        Mtx_OrthoTilt(&proj_, -geo_.x0, (float)geo_.w + geo_.x0, (float)geo_.h, 0.0f, 0.0f, 1.0f, true);
++        Mtx_OrthoTilt(&proj_, -geo_.x0, (float)geo_.w + geo_.x0, geo_.y1(), geo_.y0, 0.0f, 1.0f, true);
+         bottom_geometry();
+         C3D_DepthMap(true, -1.0f, 0.0f);
+         C3D_CullFace(GPU_CULL_NONE);
+@@ -3036,7 +3037,7 @@ private:
+             // The scissor apply_state sets covers the target.
+             float x0 = geo_.screen_x((float)d.scissor[0]), x1 = geo_.screen_x((float)d.scissor[2]);
+             const float y0 = geo_.screen_y((float)d.scissor[1]), y1 = geo_.screen_y((float)d.scissor[3]);
+-            if (d.scissor[0] <= 0 && d.scissor[2] >= geo_.w) { x0 = 0.0f; x1 = 400.0f; }
++            if (!geo_.clip && d.scissor[0] <= 0 && d.scissor[2] >= geo_.w) { x0 = 0.0f; x1 = 400.0f; }
+             if (lroundf(x0) > 0 || lroundf(x1) < 400 || lroundf(y0) > 0 || lroundf(y1) < 240) return -1;
+             // So do its vertices, unshifted in either eye.
+             float minx = 1e9f, maxx = -1e9f, miny = 1e9f, maxy = -1e9f;
+@@ -3369,7 +3370,12 @@ private:
+         if (no_scissor) { x0 = 0; y0 = 0; x1 = 400; y1 = 240; }
+         // The original game's own full-width scissor is stretched to the wide
+         // screen: the patched projection already fills it.
+-        if (d.scissor[0] <= 0 && d.scissor[2] >= geo_.w) { x0 = 0; x1 = 400; }
++        // Not in a cropped letterbox scene (RenderDesc::letterbox_crop).
++        if (geo_.clip) {
++            x0 = std::max(x0, (int)lroundf(geo_.screen_x(0.0f)));
++            x1 = std::min(x1, (int)lroundf(geo_.screen_x((float)geo_.w)));
++        }
++        else if (d.scissor[0] <= 0 && d.scissor[2] >= geo_.w) { x0 = 0; x1 = 400; }
+         if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > 400) x1 = 400; if (y1 > 240) y1 = 240;
+         // Mtx_OrthoTilt maps screen y = 0 to framebuffer x = 240 and the
+         // screen's left edge to framebuffer y = 400: both axes run backwards.
+@@ -4270,7 +4276,7 @@ public:
+         grid_cols_ = std::min((geo_.w + grid_bx_ - 1) / grid_bx_, kGridColsMax);
+         grid_rows_ = std::min((geo_.h + grid_by_ - 1) / grid_by_, kGridRowsMax);
+         for (float& z : depth_grid_) z = 1.0f;
+-        Mtx_OrthoTilt(&proj_, -geo_.x0, (float)geo_.w + geo_.x0, (float)geo_.h, 0.0f, 0.0f, 1.0f, true);
++        Mtx_OrthoTilt(&proj_, -geo_.x0, (float)geo_.w + geo_.x0, geo_.y1(), geo_.y0, 0.0f, 1.0f, true);
+         bottom_geometry();
+         fprintf(stderr, "rt64-3ds: game frame %dx%d, x%.3f (across x%.3f), %.1f-unit margins, depth grid %dx%d of %dx%d px\n",
+                 geo_.w, geo_.h, geo_.scale, geo_.scale_x, geo_.x0, grid_cols_, grid_rows_, grid_bx_, grid_by_);
+@@ -4330,8 +4336,13 @@ public:
+     // geometry it was read at.
+     void apply_frame_geometry() {
+         frame_resized_ = false;
+-        if (frame_.frame_w == 0 || (frame_.frame_w == geo_.w && frame_.frame_h == geo_.h)) return;
+-        apply_geometry(rt64_3ds::ScreenGeometry::make(frame_.frame_w, frame_.frame_h, rt64_3ds::render_desc().display_aspect));
++        if (frame_.frame_w == 0 || (frame_.frame_w == geo_.w && frame_.frame_h == geo_.h && frame_.letterboxed == geo_.clip)) return;
++        const rt64_3ds::RenderDesc& desc = rt64_3ds::render_desc();
++        const rt64_3ds::RenderDesc::LetterboxCrop& lb = desc.letterbox_crop;
++        const rt64_3ds::ScreenGeometry geo = frame_.letterboxed ? rt64_3ds::ScreenGeometry::cropped(frame_.frame_w, frame_.frame_h, lb.top, lb.bottom)
++                                                                : rt64_3ds::ScreenGeometry::make(frame_.frame_w, frame_.frame_h, desc.display_aspect);
++        if (geo.w == geo_.w && geo.h == geo_.h && geo.clip == geo_.clip) return;
++        apply_geometry(geo);
+         frame_resized_ = true;
+     }
+     int draw_lo_ = 0, draw_hi_ = 1 << 30;       // dbg_draw_first / _last
+diff --git a/src/renderer/rt64_3ds_dl.cpp b/src/renderer/rt64_3ds_dl.cpp
+index 0e8717c..38a27ec 100644
+--- a/src/renderer/rt64_3ds_dl.cpp
++++ b/src/renderer/rt64_3ds_dl.cpp
+@@ -1038,6 +1038,8 @@ struct Interpreter::Impl {
+     bool no_near_clip = false;         // set_no_near_clip: a .NoN microcode (clip_tri)
+     bool fix_rect_lr = false;          // RenderDesc::fix_rect_lr
+     bool rect_exact_point = false;     // RenderDesc::rect_exact_point
++    int bar_top = 0, bar_bottom = 0;   // RenderDesc::letterbox_crop
++    uint8_t bars = 0;                  // the bars this list filled (1 top, 2 bottom)
+     bool narrow_offscreen = false;     // RenderDesc::narrow_cimg_offscreen
+     int scissor_slack = 0;             // RenderDesc::scissor_edge_slack
+     bool merge_rect_slices = false;    // RenderDesc::merge_rect_slices
+@@ -2561,6 +2563,16 @@ struct Interpreter::Impl {
+         lrx += rshift;
+         note_target(!textured);
+         if (skim) return;
++        if (bar_top > 0 && !textured && !bottom_span && !offscreen_target() && ulx <= 0.0f && lrx + 1.0f >= (float)screen_w) {
++            // RenderDesc::letterbox_crop: a bar, in fill mode (which covers
++            // its last row too) or as a rectangle of the primitive colour.
++            const uint8_t* c = cyc == 3 ? fill : prim;
++            const float end = cyc == 3 ? lry + 1.0f : lry;
++            if (c[0] == 0 && c[1] == 0 && c[2] == 0) {
++                if (uly <= 0.0f && end == (float)bar_top) bars |= 1;
++                if (uly == (float)bar_bottom && end >= (float)screen_h) bars |= 2;
++            }
++        }
+         if (offscreen_target()) {
+             // A copy of the front buffer into the storage: snapshot instead.
+             if (textured) {
+@@ -3787,6 +3799,7 @@ struct Interpreter::Impl {
+         for (int i = 0; i < kMaxRtt; i++) o.rtts[i] = rtt_images[i];
+         for (auto& L : loads) L.valid = false;
+         rect_slices.clear();
++        bars = 0;
+         bottom_span = false;
+         list_seq++;
+         screen_cimg = cur_rtt < 0 ? cimg : 0;
+@@ -3898,6 +3911,7 @@ bool Interpreter::run(uint32_t data_ptr, FrameRecord& out) {
+     impl_->flush_rect_slices();
+     if (impl_->image_tiles) impl_->compact_rects();
+     impl_->end_list(fullsync);
++    out.letterboxed = impl_->bars == 3;
+     if (defer) {
+         // The vertex buffer as the list leaves it, for the lists after.
+         for (int i = 0; i < kMaxVerts; i++) impl_->vtx[i] = dfr_->resolve(impl_->dslot[i]);
+@@ -3948,6 +3962,7 @@ bool Interpreter::build_inbetween(const FrameRecord& real, FrameRecord& o, uint3
+     o.snapshot_store = 0;
+     o.color_image = real.color_image; o.color_width = real.color_width; o.depth_image = real.depth_image;
+     o.frame_w = real.frame_w; o.frame_h = real.frame_h;
++    o.letterboxed = real.letterboxed;
+     o.has_cam = real.has_cam; o.cam_is_world = real.cam_is_world;
+     memcpy(o.cam, real.cam, sizeof(o.cam));
+     o.has_hud_cam = real.has_hud_cam;
+@@ -4318,6 +4333,7 @@ bool Interpreter::finish_triangles(FrameRecord& out) {
+     return true;
+ }
+ void Interpreter::set_fix_rect_lr(bool on) { impl_->fix_rect_lr = on; }
++void Interpreter::set_letterbox_bars(int top, int bottom) { impl_->bar_top = top; impl_->bar_bottom = bottom; }
+ void Interpreter::set_rect_exact_point(bool on) { impl_->rect_exact_point = on; }
+ void Interpreter::set_narrow_cimg_offscreen(bool on) { impl_->narrow_offscreen = on; }
+ void Interpreter::set_scissor_edge_slack(int px) { impl_->scissor_slack = px; }
+diff --git a/src/renderer/rt64_3ds_dl.h b/src/renderer/rt64_3ds_dl.h
+index 0d83470..2352eb3 100644
+--- a/src/renderer/rt64_3ds_dl.h
++++ b/src/renderer/rt64_3ds_dl.h
+@@ -138,6 +138,8 @@ public:
+     // widescreen detection as the desktop fork has them; both off by default).
+     void set_fix_rect_lr(bool on);
+     void set_rect_exact_point(bool on);
++    // RenderDesc::letterbox_crop's bars (FrameRecord::letterboxed).
++    void set_letterbox_bars(int top, int bottom);
+     void set_narrow_cimg_offscreen(bool on);
+     // RenderDesc::scissor_edge_slack (0 = scissors as the list sets them).
+     void set_scissor_edge_slack(int px);
+diff --git a/src/renderer/rt64_3ds_record.h b/src/renderer/rt64_3ds_record.h
+index ed06e4f..aa9f965 100644
+--- a/src/renderer/rt64_3ds_record.h
++++ b/src/renderer/rt64_3ds_record.h
+@@ -198,6 +198,7 @@ struct FrameRecord {
+     bool snapshot_request = false;      // copy the last presented frame before drawing this one
+     uint8_t snapshot_store = 0;         // ... into which snapshot slots (bits; TexDesc::snap_slot)
+     uint32_t color_image = 0, color_width = 0, depth_image = 0;
++    bool letterboxed = false;           // the list filled RenderDesc::letterbox_crop's bars
+     uint16_t frame_w = 0, frame_h = 0;  // the frame size the list was read at (RenderDesc::frame_sizes); 0 = the fixed one
+     bool has_cam = false;               // a perspective projection was loaded this frame
+     // gEXSetViewMatrixFloat's translation, its first on the screen this frame
+@@ -241,6 +242,7 @@ struct FrameRecord {
+         std::swap(snapshot_store, o.snapshot_store);
+         std::swap(color_image, o.color_image);
+         std::swap(color_width, o.color_width);
++        std::swap(letterboxed, o.letterboxed);
+         std::swap(frame_w, o.frame_w);
+         std::swap(frame_h, o.frame_h);
+         std::swap(depth_image, o.depth_image);
+diff --git a/src/renderer/rt64_3ds_types.h b/src/renderer/rt64_3ds_types.h
+index d94db75..b51e0da 100644
+--- a/src/renderer/rt64_3ds_types.h
++++ b/src/renderer/rt64_3ds_types.h
+@@ -65,6 +65,8 @@ struct ScreenGeometry {
+     float scale_x = 1.0f;          // ... across
+     float x0 = 40.0f;              // N64 units from the screen's left edge to N64 x = 0
+     float wide_w = 400.0f;         // N64 units across the whole screen: w + 2 * x0
++    float y0 = 0.0f;               // the frame's first row shown (cropped)
++    bool clip = false;             // cropped: nothing is drawn past the frame's sides
+     static ScreenGeometry make(int w, int h, float aspect = 0.0f) {
+         ScreenGeometry g;
+         g.w = w > 0 ? w : 320;
+@@ -76,8 +78,23 @@ struct ScreenGeometry {
+         g.x0 = (g.wide_w - (float)g.w) * 0.5f;
+         return g;
+     }
++    // RenderDesc::letterbox_crop: rows top..bottom of a frame fill the screen's
++    // height, and its sides end where the N64's did (black past them).
++    static ScreenGeometry cropped(int w, int h, int top, int bottom) {
++        ScreenGeometry g = make(w, h);
++        if (top < 0 || bottom > g.h || bottom <= top) return g;
++        g.scale = 240.0f / (float)(bottom - top);
++        g.scale_x = g.scale;
++        g.wide_w = 400.0f / g.scale;
++        g.x0 = (g.wide_w - (float)g.w) * 0.5f;
++        g.y0 = (float)top;
++        g.clip = g.x0 >= 0.0f;
++        return g;
++    }
++    // The last row shown, for the projection.
++    float y1() const { return y0 + 240.0f / scale; }
+     float screen_x(float n64_x) const { return (n64_x + x0) * scale_x; }
+-    float screen_y(float n64_y) const { return n64_y * scale; }
++    float screen_y(float n64_y) const { return (n64_y - y0) * scale; }
+ };
+ 
+ }   // namespace rt64_3ds
+diff --git a/tools/dl_test/dl_test.cpp b/tools/dl_test/dl_test.cpp
+index 30aa573..ab67bbc 100644
+--- a/tools/dl_test/dl_test.cpp
++++ b/tools/dl_test/dl_test.cpp
+@@ -36,6 +36,10 @@ int main(int argc, char** argv) {
+     rt64_3ds::ScreenGeometry geo = rt64_3ds::ScreenGeometry::make(320, 240);
+     if (const char* e = getenv("DL_SCREEN")) { int w = 0, h = 0; if (sscanf(e, "%dx%d", &w, &h) == 2) geo = rt64_3ds::ScreenGeometry::make(w, h); }
+     interp.set_screen(geo);
++    if (getenv("DL_EXACT_POINT")) interp.set_rect_exact_point(true);
++    // DL_LETTERBOX=bar_top,bar_bottom,top,bottom: RenderDesc::letterbox_crop.
++    int lb[4] = { 0, 0, 0, 0 };
++    if (const char* e = getenv("DL_LETTERBOX")) { if (sscanf(e, "%d,%d,%d,%d", &lb[0], &lb[1], &lb[2], &lb[3]) == 4) interp.set_letterbox_bars(lb[0], lb[1]); }
+     // DL_VI_ORIGINS=hex,hex,...: the VI origin register's values on the
+     // console (log "VI origin ... noted"): the presented framebuffers, for
+     // a game that keeps them above the 8 MB mark (Dinosaur Planet's 640x480
+@@ -551,7 +555,7 @@ int main(int argc, char** argv) {
+     if (const char* out = getenv("DL_RENDER")) {
+         // Reference render; DL_MAX / DL_ONLY limit the draws, DL_LOD sets LOD_FRACTION.
+         RefOptions o;
+-        o.geo = geo;
++        o.geo = frame.letterboxed ? rt64_3ds::ScreenGeometry::cropped(geo.w, geo.h, lb[2], lb[3]) : geo;
+         if (const char* e = getenv("DL_MAX")) o.max_draw = atoi(e);
+         if (const char* e = getenv("DL_ONLY")) o.only_draw = atoi(e);
+         if (const char* e = getenv("DL_LOD")) o.lod_fraction = atoi(e);
+diff --git a/tools/dl_test/refrender.cpp b/tools/dl_test/refrender.cpp
+index c9a05e4..1c57d0f 100644
+--- a/tools/dl_test/refrender.cpp
++++ b/tools/dl_test/refrender.cpp
+@@ -260,7 +260,8 @@ private:
+         const rt64_3ds::ScreenGeometry& g = opt_.geo;
+         int sx0 = (int)lroundf(g.screen_x((float)d.scissor[0])), sy0 = (int)lroundf(out_y((float)d.scissor[1]));
+         int sx1 = (int)lroundf(g.screen_x((float)d.scissor[2])), sy1 = (int)lroundf(out_y((float)d.scissor[3]));
+-        if (!opt_.bottom && d.scissor[0] <= 0 && d.scissor[2] >= g.w) { sx0 = 0; sx1 = 400; }
++        if (g.clip) { sx0 = std::max(sx0, (int)lroundf(g.screen_x(0.0f))); sx1 = std::min(sx1, (int)lroundf(g.screen_x((float)g.w))); }
++        else if (!opt_.bottom && d.scissor[0] <= 0 && d.scissor[2] >= g.w) { sx0 = 0; sx1 = 400; }
+         if (sx0 < 0) sx0 = 0; if (sy0 < 0) sy0 = 0; if (sx1 > out_w_) sx1 = out_w_; if (sy1 > 240) sy1 = 240;
+         if (!cur_->screen) { sx0 = 0; sy0 = 0; sx1 = cur_->w; sy1 = cur_->h; }   // an image is its own clip
+         uint32_t l = d.othermode_l;
+-- 
+2.43.0
+

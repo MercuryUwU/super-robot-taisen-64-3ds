@@ -1,0 +1,81 @@
+From 39d96087b24d4184d35c82a88ec982ec22274689 Mon Sep 17 00:00:00 2001
+From: port <port@localhost>
+Date: Wed, 23 Dec 2026 21:22:45 +0000
+Subject: [PATCH] VI: extra retraces between the VI's own (set_extra_retraces)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01VsDqmn5X8wuKwvC9Y7AfLF
+---
+ .../include/ultramodern/ultramodern.hpp       |  9 ++++++++
+ ultramodern/src/events.cpp                    | 21 +++++++++++++++++++
+ 2 files changed, 30 insertions(+)
+
+diff --git a/ultramodern/include/ultramodern/ultramodern.hpp b/ultramodern/include/ultramodern/ultramodern.hpp
+index e60f39c..6086433 100644
+--- a/ultramodern/include/ultramodern/ultramodern.hpp
++++ b/ultramodern/include/ultramodern/ultramodern.hpp
+@@ -119,6 +119,15 @@ struct thread_terminated : std::exception {};
+ // reused). Only for a game that takes every task's output through
+ // osAiSetNextBuffer and nowhere else.
+ void set_async_audio_tasks(bool on);
++// Retraces between the VI's own, half a refresh after them: 0 none, 1 after
++// every second one (90 a second), 2 after each (120). They show a pending
++// framebuffer and reach the game's VI queue; the screen updates and the AI
++// messages stay at the VI's rate. For a game whose scheduler lets one frame
++// go a retrace, to run faster than 60 frames a second. Off from the start.
++void set_extra_retraces(int mode);
++// The VI's own retraces so far, without the extra ones: what must keep its
++// rate (the game's audio) can tell them apart.
++uint32_t get_retrace_count();
+ bool async_audio_tasks();
+ uint32_t audio_tasks_submitted();
+ uint32_t audio_tasks_completed();
+diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
+index 2a2f8b5..0415f78 100644
+--- a/ultramodern/src/events.cpp
++++ b/ultramodern/src/events.cpp
+@@ -195,6 +195,11 @@ extern moodycamel::LightweightSemaphore graphics_shutdown_ready;
+ 
+ void set_dummy_vi(bool odd);
+ 
++static std::atomic<int> extra_retraces{0};
++static std::atomic<uint32_t> own_retraces{0};
++void ultramodern::set_extra_retraces(int mode) { extra_retraces.store(mode, std::memory_order_relaxed); }
++uint32_t ultramodern::get_retrace_count() { return own_retraces.load(std::memory_order_relaxed); }
++
+ extern "C" volatile uint32_t ultramodern_dbg_counts[8];   // mesgqueue.cpp
+ 
+ void vi_thread_func() {
+@@ -255,6 +260,7 @@ void vi_thread_func() {
+         // If the game has started, handle sending VI and AI events.
+         if (ultramodern::is_game_started()) {
+             remaining_retraces--;
++            own_retraces.fetch_add(1, std::memory_order_relaxed);
+             
+             std::lock_guard lock{ events_context.message_mutex };
+             ViState* cur_state = events_context.vi.get_cur_state();
+@@ -275,6 +281,21 @@ void vi_thread_func() {
+         if (events_callbacks.vi_callback != nullptr) {
+             events_callbacks.vi_callback();
+         }
++
++        // The extra retrace (set_extra_retraces), unless this one ran late.
++        const int extra = extra_retraces.load(std::memory_order_relaxed);
++        if (ultramodern::is_game_started() && (extra >= 2 || (extra == 1 && (total_vis & 1) == 0))) {
++            const auto half = next + 1000000us / (120 * ultramodern::get_speed_multiplier());
++            if (std::chrono::high_resolution_clock::now() < half) {
++                ultramodern::sleep_until(half);
++                std::lock_guard lock{ events_context.message_mutex };
++                events_context.vi.update_vi();
++                ViState* cur_state = events_context.vi.get_cur_state();
++                if (cur_state->mq != NULLPTR && cur_state->retrace_count == 1) {
++                    ultramodern::enqueue_external_message_src(cur_state->mq, cur_state->msg, false, ultramodern::EventMessageSource::Vi);
++                }
++            }
++        }
+     }
+ }
+ 
+-- 
+2.43.0
+
