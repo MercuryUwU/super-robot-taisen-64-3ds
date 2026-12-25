@@ -1,6 +1,6 @@
 # Super Robot Taisen 64 for 3DS
 
-> **Version 1.0.** Plays well on a New 3DS, with working sound.
+> **Version 1.1.** Plays well on a New 3DS, with working sound.
 
 The N64 game, recompiled to run directly on the New 3DS. It is not an emulator. 
 
@@ -12,7 +12,7 @@ Donations are very much appreciated, but never required: ☕ [ko-fi.com/mercuryu
 
 ## Download
 
-- [Download 1.0 (.zip)](downloads/SRW64-3DS-v1.0.zip): `.cia` for FBI and `.3dsx` for the Homebrew Launcher.
+- [Download 1.1 (.zip)](downloads/SRW64-3DS-v1.1.zip): `.cia` for FBI and `.3dsx` for the Homebrew Launcher.
 
 **No ROM is included.** You need your own copy: Super Robot Taisen 64 (Japan), 32 MB, the unpatched Japanese ROM. The port adds the English text itself.
 
@@ -24,12 +24,16 @@ Your New 3DS, New 3DS XL or New 2DS XL needs custom firmware (Luma3DS).
 3. Install `SRW64-3DS.cia` with FBI, or start `SRW64_3DS.3dsx` from the Homebrew Launcher.
 4. Optional: for the original Japanese, put a file named `JAPANESE.TXT` in `/3ds/SRW64/`.
 
+## New in 1.1
+
+- The Speed button is now Normal and 2x only.
+
 ## New in 1.0
 
-- First full release: the same build as 0.8, with a new version number.
+- First full release.
 - Sound that stayed silent for a whole run (after the console slept while the game started) now comes back within half a second.
 - Quitting should no longer hang when that happened.
-- Since 0.7: Speed button with 2x, 3x and 4x. The music keeps its tempo.
+- Speed button for fights, story scenes and unit moves. The music keeps its tempo.
 - Since 0.4: battle scenes fill the screen as on the N64.
 - Since 0.3: English menus and dialogue, and the dark screen is fixed.
 
@@ -45,7 +49,7 @@ Your New 3DS, New 3DS XL or New 2DS XL needs custom firmware (Luma3DS).
 | X / Y / ZL / ZR | C buttons |
 | SELECT | Settings menu |
 
-Bottom screen: Quick save, Quick load, Slot 1-3, Sound, Frames (Smooth adds in-between pictures), the screen lights, All options, and Quit game (asks first), and Speed (1x to 4x).
+Bottom screen: Quick save, Quick load, Slot 1-3, Sound, Frames (Smooth adds in-between pictures), the screen lights, All options, and Quit game (asks first), and Speed (Normal or 2x).
 
 ## Report a bug
 

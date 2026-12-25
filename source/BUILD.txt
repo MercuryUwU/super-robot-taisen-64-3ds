@@ -53,3 +53,6 @@ v0.8 (2026-12-24): rt64-3ds Audio-a-stream-the-DSP-stopped-playing-is-reset.patc
 stopped for 500 ms -> channel reset, buffers dropped) and Quit-a-quit-that-hangs-on-the-way-out-still-ends.patch (the 3 s
 fallback ends the process 2 s later if finish_exit hangs). Cause on hardware: the DSP stream stopped at start-up (1080 after a
 93 s sleep); opendspExit then hung the quit. Compiled with devkitARM, no new warnings.
+
+v1.1 (2026-12-25): max_speed 4 -> 2 (Speed is Normal or 2x), version v1.1. A saved game_speed above 1 is clamped on load.
+Compiled with devkitARM, no new warnings.

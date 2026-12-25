@@ -39,7 +39,7 @@ target_link_libraries(SRW64_3DS PRIVATE
     recomp_3ds rt64_3ds RecompiledFuncs ultramodern librecomp citro3d ctru m)
 target_link_options(SRW64_3DS PRIVATE "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/SRW64_3DS.map")
 
-set(G_VERSION "v1.0")
+set(G_VERSION "v1.1")
 set(G_TITLE "Super Robot Taisen 64")
 set(G_DESCRIPTION "Super Robot Taisen 64 for 3DS ${G_VERSION} - native port")
 add_3dsx(SRW64_3DS TITLE "${G_TITLE}" DESCRIPTION "${G_DESCRIPTION}"
