@@ -12,7 +12,7 @@ Donations are very much appreciated, but never required: ☕ [ko-fi.com/mercuryu
 
 ## Download
 
-- [Download 1.1 (.zip)](downloads/SRW64-3DS-v1.1.zip): `.cia` for FBI and `.3dsx` for the Homebrew Launcher.
+- [Download 1.1 (.zip)](https://github.com/MercuryUwU/super-robot-taisen-64-3ds/raw/main/downloads/SRW64-3DS-v1.1.zip): `.cia` for FBI and `.3dsx` for the Homebrew Launcher.
 
 **No ROM is included.** You need your own copy: Super Robot Taisen 64 (Japan), 32 MB, the unpatched Japanese ROM. The port adds the English text itself.
 
